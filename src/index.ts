@@ -351,6 +351,7 @@ export type {
   LocalMetadataReadonlyOpenResult,
   LocalMetadataStoreConfig,
   LocalMetadataTables,
+  LocalCanonicalHealthSummary,
 } from "./adapters/local-metadata.js";
 export {
   buildLocalMetadataSchema,
@@ -358,6 +359,7 @@ export {
   LOCAL_METADATA_TABLES,
   LocalMetadataStore,
   openLocalMetadataStoreReadonly,
+  inspectLocalCanonicalHealth,
 } from "./adapters/local-metadata.js";
 export { PlaceholderMetadataStore } from "./adapters/metadata.js";
 export type {

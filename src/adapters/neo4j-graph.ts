@@ -64,8 +64,41 @@ function requireResult<Row>(result: Neo4jQueryResult<Row>, method: string): Neo4
   return result;
 }
 
+function isNeo4jPrimitive(value: unknown): value is string | number | boolean {
+  return typeof value === "string" || typeof value === "number" || typeof value === "boolean";
+}
+
 function mergeDocumentProperties(properties: Record<string, unknown>): Record<string, unknown> {
-  return { ...properties };
+  const sanitized: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(properties)) {
+    if (value === undefined || value === null) {
+      continue;
+    }
+    if (isNeo4jPrimitive(value)) {
+      sanitized[key] = value;
+      continue;
+    }
+    if (Array.isArray(value)) {
+      if (value.every((item) => isNeo4jPrimitive(item))) {
+        sanitized[key] = value;
+      } else {
+        sanitized[key] = JSON.stringify(value);
+      }
+      continue;
+    }
+    if (typeof value === "object") {
+      if (key === "scope") {
+        const scope = value as Record<string, unknown>;
+        for (const scopeField of ["workspaceId", "projectId", "agentId", "visibility"] as const) {
+          if (isNeo4jPrimitive(scope[scopeField])) {
+            sanitized[scopeField] = scope[scopeField];
+          }
+        }
+      }
+      sanitized[key] = JSON.stringify(value);
+    }
+  }
+  return sanitized;
 }
 
 export function buildNeo4jGraphSchema(): string[] {

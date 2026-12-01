@@ -17,6 +17,7 @@ export type LocalToPostgresMigrationCounts = {
   sourceObjectLinks: number;
   writeOperations: number;
   lifecycleReceipts: number;
+  memorySubjectBindings: number;
 };
 
 export type LocalToPostgresMigrationResult = {
@@ -100,6 +101,10 @@ export async function migrateLocalCanonicalToPostgres(
     const writeOperations =
       typeof source.listWriteOperations === "function" ? await source.listWriteOperations() : [];
     const lifecycleReceipts = await listLifecycleReceiptsFromLocal(source);
+    const memorySubjectBindings =
+      typeof source.listMemorySubjectBindings === "function"
+        ? await source.listMemorySubjectBindings()
+        : [];
     const dataPlaneId =
       typeof source.getDataPlaneId === "function" ? await source.getDataPlaneId() : undefined;
 
@@ -143,6 +148,9 @@ export async function migrateLocalCanonicalToPostgres(
       for (const receipt of lifecycleReceipts) {
         await target.putSourceLifecycleReceipt!(receipt);
       }
+      for (const subjectBinding of memorySubjectBindings) {
+        await target.saveMemorySubjectBinding!(subjectBinding);
+      }
       if (dataPlaneId) {
         await input.client.query(
           `insert into ${quoteIdent(schema)}.cogniweave_meta (key, value)
@@ -166,6 +174,7 @@ export async function migrateLocalCanonicalToPostgres(
       sourceObjectLinks: sourceObjectLinks.length,
       writeOperations: writeOperations.length,
       lifecycleReceipts: lifecycleReceipts.length,
+      memorySubjectBindings: memorySubjectBindings.length,
     };
 
     // Verify target counts.
@@ -187,6 +196,11 @@ export async function migrateLocalCanonicalToPostgres(
       "writeOperations",
       (await target.listWriteOperations!()).length,
       counts.writeOperations,
+    );
+    expectEqual(
+      "memorySubjectBindings",
+      (await target.listMemorySubjectBindings!()).length,
+      counts.memorySubjectBindings,
     );
     if (dataPlaneId) {
       expectEqual("dataPlaneId", await target.getDataPlaneId!(), dataPlaneId);

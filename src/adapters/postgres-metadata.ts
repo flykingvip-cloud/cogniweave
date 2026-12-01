@@ -6,6 +6,8 @@ import type {
   EventSkeleton,
   EvidenceRecord,
   MemoryAtom,
+  MemorySubjectBinding,
+  MemorySubjectOwnerType,
   ProblemRecord,
   RelationRecord,
   ScenarioRecord,
@@ -73,6 +75,7 @@ export interface PostgresMetadataTables {
   sourceLifecycleOperations: string;
   sourceObjectLinks: string;
   writeOperations: string;
+  memorySubjectBindings: string;
 }
 
 export const POSTGRES_METADATA_TABLES: PostgresMetadataTables = {
@@ -91,6 +94,7 @@ export const POSTGRES_METADATA_TABLES: PostgresMetadataTables = {
   sourceLifecycleOperations: "cogniweave_source_lifecycle_operations",
   sourceObjectLinks: "cogniweave_source_object_links",
   writeOperations: "cogniweave_write_operations",
+  memorySubjectBindings: "cogniweave_memory_subject_bindings",
 };
 
 function quoteIdentifier(value: string): string {
@@ -261,6 +265,22 @@ export function buildPostgresMetadataSchema(schema = "public"): string[] {
       payload jsonb not null,
       completed_at timestamptz not null
     );`,
+    `create table if not exists ${t(POSTGRES_METADATA_TABLES.memorySubjectBindings)} (
+      id text primary key,
+      data_plane_id text not null,
+      scope_fingerprint text not null,
+      tenant_id text not null,
+      owner_type text not null,
+      owner_id text not null,
+      workspace_id text not null,
+      project_id text not null,
+      agent_id text not null,
+      visibility text not null,
+      unbound_at timestamptz,
+      payload jsonb not null,
+      created_at timestamptz not null,
+      updated_at timestamptz not null
+    );`,
     `create index if not exists idx_cogniweave_source_bindings_identity
       on ${t(POSTGRES_METADATA_TABLES.sourceBindings)}(source_identity_id);`,
     `create index if not exists idx_cogniweave_source_bindings_locator
@@ -269,6 +289,10 @@ export function buildPostgresMetadataSchema(schema = "public"): string[] {
       on ${t(POSTGRES_METADATA_TABLES.sourceObjectLinks)}(source_binding_id);`,
     `create index if not exists idx_cogniweave_source_object_links_object
       on ${t(POSTGRES_METADATA_TABLES.sourceObjectLinks)}(object_type, object_id);`,
+    `create index if not exists idx_cogniweave_subject_bindings_tenant
+      on ${t(POSTGRES_METADATA_TABLES.memorySubjectBindings)}(tenant_id, owner_type, owner_id);`,
+    `create index if not exists idx_cogniweave_subject_bindings_scope_fp
+      on ${t(POSTGRES_METADATA_TABLES.memorySubjectBindings)}(scope_fingerprint);`,
   ];
 }
 
@@ -1067,6 +1091,110 @@ export class PostgresMetadataStore implements MetadataStore {
     );
     return result.rows.flatMap((row) => {
       const payload = decodePayload<T>(row);
+      return payload ? [payload] : [];
+    });
+  }
+
+  async saveMemorySubjectBinding(binding: MemorySubjectBinding): Promise<void> {
+    await this.query(
+      `insert into ${this.table(this.tables.memorySubjectBindings)}
+        (id, data_plane_id, scope_fingerprint, tenant_id, owner_type, owner_id,
+         workspace_id, project_id, agent_id, visibility, unbound_at, payload, created_at, updated_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::timestamptz, $12::jsonb, $13::timestamptz, $14::timestamptz)
+       on conflict (id) do update
+       set data_plane_id = excluded.data_plane_id,
+           scope_fingerprint = excluded.scope_fingerprint,
+           tenant_id = excluded.tenant_id,
+           owner_type = excluded.owner_type,
+           owner_id = excluded.owner_id,
+           workspace_id = excluded.workspace_id,
+           project_id = excluded.project_id,
+           agent_id = excluded.agent_id,
+           visibility = excluded.visibility,
+           unbound_at = excluded.unbound_at,
+           payload = excluded.payload,
+           updated_at = excluded.updated_at`,
+      [
+        binding.id,
+        binding.partition.dataPlaneId,
+        binding.partition.scopeFingerprint,
+        binding.subject.tenantId,
+        binding.subject.ownerType,
+        binding.subject.ownerId,
+        binding.scope.workspaceId,
+        binding.scope.projectId,
+        binding.scope.agentId,
+        binding.scope.visibility,
+        binding.unboundAt ?? null,
+        encodePayload(binding),
+        binding.createdAt,
+        binding.updatedAt,
+      ],
+      "saveMemorySubjectBinding",
+    );
+  }
+
+  async getMemorySubjectBinding(id: string): Promise<MemorySubjectBinding | undefined> {
+    return this.getPayloadById<MemorySubjectBinding>(
+      this.tables.memorySubjectBindings,
+      id,
+      "getMemorySubjectBinding",
+    );
+  }
+
+  async listMemorySubjectBindings(filter?: {
+    scope?: Scope;
+    tenantId?: string;
+    ownerType?: MemorySubjectOwnerType;
+    ownerId?: string;
+    dataPlaneId?: string;
+    scopeFingerprint?: string;
+    liveOnly?: boolean;
+  }): Promise<MemorySubjectBinding[]> {
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+    const pushParam = (value: unknown): string => {
+      params.push(value);
+      return `$${params.length}`;
+    };
+    if (filter?.scope) {
+      const ws = pushParam(filter.scope.workspaceId);
+      const proj = pushParam(filter.scope.projectId);
+      const agent = pushParam(filter.scope.agentId);
+      const vis = pushParam(filter.scope.visibility);
+      clauses.push(
+        `workspace_id = ${ws} and project_id = ${proj} and agent_id = ${agent} and visibility = ${vis}`,
+      );
+    }
+    if (filter?.tenantId) {
+      clauses.push(`tenant_id = ${pushParam(filter.tenantId)}`);
+    }
+    if (filter?.ownerType) {
+      clauses.push(`owner_type = ${pushParam(filter.ownerType)}`);
+    }
+    if (filter?.ownerId) {
+      clauses.push(`owner_id = ${pushParam(filter.ownerId)}`);
+    }
+    if (filter?.dataPlaneId) {
+      clauses.push(`data_plane_id = ${pushParam(filter.dataPlaneId)}`);
+    }
+    if (filter?.scopeFingerprint) {
+      clauses.push(`scope_fingerprint = ${pushParam(filter.scopeFingerprint)}`);
+    }
+    if (filter?.liveOnly) {
+      clauses.push("unbound_at is null");
+    }
+    const where = clauses.length > 0 ? `where ${clauses.join(" and ")}` : "";
+    const result = await this.query<PayloadRow>(
+      `select payload
+       from ${this.table(this.tables.memorySubjectBindings)}
+       ${where}
+       order by updated_at asc, id asc`,
+      params,
+      "listMemorySubjectBindings",
+    );
+    return result.rows.flatMap((row) => {
+      const payload = decodePayload<MemorySubjectBinding>(row);
       return payload ? [payload] : [];
     });
   }

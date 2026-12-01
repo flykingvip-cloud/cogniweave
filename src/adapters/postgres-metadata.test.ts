@@ -18,6 +18,7 @@ describe("PostgresMetadataStore", () => {
     expect(ddl).toContain(POSTGRES_METADATA_TABLES.sourceBindings);
     expect(ddl).toContain(POSTGRES_METADATA_TABLES.sourceObjectLinks);
     expect(ddl).toContain(POSTGRES_METADATA_TABLES.writeOperations);
+    expect(ddl).toContain(POSTGRES_METADATA_TABLES.memorySubjectBindings);
     expect(ddl).toContain(POSTGRES_METADATA_TABLES.meta);
   });
 
@@ -430,5 +431,72 @@ describe("PostgresMetadataStore", () => {
       completedAt: now,
     });
     expect((await store.getWriteOperation("opk/1/test"))?.kind).toBe("WRITE");
+  });
+
+  it("persists and lists memorySubjectBindings with scope/tenant/liveOnly filters", async () => {
+    const queries: Array<{ sql: string; params?: readonly unknown[] }> = [];
+    const stored = new Map<string, Record<string, unknown>>();
+    const client: PostgresSqlClient = {
+      async query<Row = Record<string, unknown>>(
+        sql: string,
+        params?: readonly unknown[],
+      ): Promise<PostgresQueryResult<Row>> {
+        queries.push({ sql, params });
+        if (sql.includes("insert into") && sql.includes("cogniweave_memory_subject_bindings")) {
+          const payload = JSON.parse(String(params?.[11] ?? "{}")) as Record<string, unknown>;
+          stored.set(String(params?.[0]), payload);
+          return { rows: [], rowCount: 1 };
+        }
+        if (sql.includes("from") && sql.includes("cogniweave_memory_subject_bindings")) {
+          const rows = [...stored.values()]
+            .filter((b) => {
+              if (sql.includes("unbound_at is null") && b.unboundAt) return false;
+              return true;
+            })
+            .map((b) => ({ payload: b }) as Row);
+          return { rows, rowCount: rows.length };
+        }
+        return { rows: [], rowCount: 0 };
+      },
+    };
+
+    const store = new PostgresMetadataStore({
+      backend: "postgres",
+      environment: "service",
+      client,
+      schema: "cogniweave",
+    });
+
+    await store.saveMemorySubjectBinding({
+      id: "msb_1",
+      scope: {
+        workspaceId: "ws_1",
+        projectId: "p_1",
+        agentId: "a_1",
+        visibility: "private",
+      },
+      partition: {
+        partitionKeyVersion: 1,
+        dataPlaneId: "dp_1",
+        scopeFingerprint: "fp_1",
+      },
+      subject: {
+        tenantId: "t_1",
+        ownerType: "user",
+        ownerId: "u_1",
+      },
+      createdAt: "2026-12-01T00:00:00Z",
+      updatedAt: "2026-12-01T00:00:00Z",
+    });
+
+    const live = await store.listMemorySubjectBindings({
+      tenantId: "t_1",
+      ownerType: "user",
+      ownerId: "u_1",
+      liveOnly: true,
+    });
+    expect(live).toHaveLength(1);
+    expect(live[0]?.id).toBe("msb_1");
+    expect(queries.some((q) => q.sql.includes("unbound_at is null"))).toBe(true);
   });
 });

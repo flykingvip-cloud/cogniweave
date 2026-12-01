@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import type { PostgresQueryResult, PostgresSqlClient } from "./postgres-metadata.js";
 
 export type CreatePgSqlClientOptions = {
@@ -42,15 +43,13 @@ export async function createPgSqlClient(
   let PoolCtor: new (config: { connectionString: string; max?: number }) => PgPoolLike;
   try {
     // Avoid static `import("pg")` so tsc does not require @types/pg for plugin-sdk dts.
-    const loadPg = new Function("specifier", "return import(specifier)") as (
-      specifier: string,
-    ) => Promise<{
+    const requirePg = createRequire(import.meta.url);
+    const mod = requirePg("pg") as {
       Pool?: new (config: { connectionString: string; max?: number }) => PgPoolLike;
       default?: {
         Pool?: new (config: { connectionString: string; max?: number }) => PgPoolLike;
       };
-    }>;
-    const mod = await loadPg("pg");
+    };
     const resolved = mod.Pool ?? mod.default?.Pool;
     if (!resolved) {
       throw new Error("pg.Pool export missing");

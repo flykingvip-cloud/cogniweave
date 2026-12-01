@@ -1429,3 +1429,50 @@ export function openLocalMetadataStoreReadonly(
     return { ok: false, code: "MEMORY_STORE_NOT_INITIALIZED", message };
   }
 }
+
+export interface LocalCanonicalHealthSummary {
+  isCogniWeaveCanonical: boolean;
+  atomCount: number | null;
+}
+
+/**
+ * Inspect an arbitrary SQLite file read-only to check whether it contains CogniWeave canonical tables
+ * and read its atom row count without requiring external callers to hardcode internal table names.
+ */
+export function inspectLocalCanonicalHealth(dbPath: string): LocalCanonicalHealthSummary {
+  if (!existsSync(dbPath)) {
+    return { isCogniWeaveCanonical: false, atomCount: null };
+  }
+  let db: DatabaseSync | undefined;
+  try {
+    const { DatabaseSync: DatabaseSyncCtor } = requireNodeSqlite();
+    db = new DatabaseSyncCtor(dbPath, { readOnly: true, allowExtension: false });
+    const names = db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all() as Array<{
+      name?: string;
+    }>;
+    const tables = new Set(names.map((row) => row.name).filter((v): v is string => Boolean(v)));
+    const hasAtoms = tables.has(LOCAL_METADATA_TABLES.atoms);
+    const hasEvents = tables.has(LOCAL_METADATA_TABLES.events);
+    if (!hasAtoms && !hasEvents) {
+      return { isCogniWeaveCanonical: false, atomCount: null };
+    }
+    if (!hasAtoms) {
+      return { isCogniWeaveCanonical: true, atomCount: null };
+    }
+    const row = db
+      .prepare(`SELECT count(*) AS count FROM ${quoteIdentifier(LOCAL_METADATA_TABLES.atoms)}`)
+      .get() as { count?: number } | undefined;
+    return {
+      isCogniWeaveCanonical: true,
+      atomCount: typeof row?.count === "number" ? row.count : null,
+    };
+  } catch {
+    return { isCogniWeaveCanonical: false, atomCount: null };
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // ignore
+    }
+  }
+}
