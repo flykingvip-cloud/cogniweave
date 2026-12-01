@@ -249,7 +249,12 @@ describe("CogniWeave HTTP server", () => {
         body: JSON.stringify({
           taskFrame: {
             id: "tf_1",
-            scope: { workspaceId: "ws_other", projectId: "p1", agentId: "a1", visibility: "private" },
+            scope: {
+              workspaceId: "ws_other",
+              projectId: "p1",
+              agentId: "a1",
+              visibility: "private",
+            },
             taskType: "operations",
             goals: [],
             problems: [],
@@ -263,5 +268,45 @@ describe("CogniWeave HTTP server", () => {
       opts,
     );
     expect(crossScopeReason.status).toBe(403);
+  });
+
+  it("sets response content-length to actual payload bytes over real HTTP", async () => {
+    const engine = new InMemoryCogniWeaveEngine({
+      environment: "local",
+      metadataBackend: "memory",
+      graphBackend: "memory",
+      evidenceBackend: "memory",
+      vectorBackend: "memory",
+    });
+    const service = new CogniWeaveRestService(engine);
+    const { createCogniWeaveHttpServer } = await import("./node-server.js");
+    const server = createCogniWeaveHttpServer(service, { requireAuth: false });
+
+    await new Promise<void>((resolve, reject) => {
+      server.on("error", reject);
+      server.listen(0, "127.0.0.1", () => resolve());
+    });
+
+    try {
+      const addr = server.address();
+      if (!addr || typeof addr === "string") throw new Error("Expected TCP address");
+      const reqBody = JSON.stringify({
+        rawInput: "Check SOP",
+        scope: { workspaceId: "ws_1", projectId: "p1", agentId: "a1", visibility: "private" },
+      });
+      const res = await fetch(`http://127.0.0.1:${addr.port}/v1/tasks/frame`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: reqBody,
+      });
+      expect(res.status).toBe(200);
+      const text = await res.text();
+      expect(Number(res.headers.get("content-length"))).toBe(Buffer.byteLength(text, "utf8"));
+      expect(Buffer.byteLength(text, "utf8")).toBeGreaterThan(Buffer.byteLength(reqBody, "utf8"));
+      const parsed = JSON.parse(text) as { id: string };
+      expect(parsed.id).toBeTruthy();
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

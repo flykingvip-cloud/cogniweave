@@ -23,7 +23,10 @@ export interface CogniWeaveHttpServerOptions {
   requireAuth?: boolean;
   validateToken?: (token: string) => Promise<CogniWeaveHttpAuthPrincipal | null>;
   /** Optional tenant-to-workspace authorization hook for body.scope validation. */
-  authorizeTenantScope?: (principal: RestPrincipal, workspaceId: string) => Promise<boolean> | boolean;
+  authorizeTenantScope?: (
+    principal: RestPrincipal,
+    workspaceId: string,
+  ) => Promise<boolean> | boolean;
   /** Optional Memory Resource Adapter to expose /v1/memory-resources/* HTTP routes. */
   resourceAdapter?: CogniWeaveMemoryResourceAdapter;
 }
@@ -70,14 +73,24 @@ function responseBody(
 }
 
 function writeJsonResponse(res: ServerResponse, response: RestResponse<unknown>): void {
+  const payload = JSON.stringify(response.body);
   res.statusCode = response.status;
-  for (const [key, value] of Object.entries({
-    "content-type": "application/json; charset=utf-8",
-    ...response.headers,
-  })) {
+  for (const [key, value] of Object.entries(response.headers)) {
+    const lower = key.toLowerCase();
+    if (
+      lower === "content-length" ||
+      lower === "content-type" ||
+      lower === "host" ||
+      lower === "connection" ||
+      lower === "transfer-encoding"
+    ) {
+      continue;
+    }
     res.setHeader(key, value);
   }
-  res.end(JSON.stringify(response.body));
+  res.setHeader("content-type", "application/json; charset=utf-8");
+  res.setHeader("content-length", String(Buffer.byteLength(payload, "utf8")));
+  res.end(payload);
 }
 
 function stripBasePath(pathname: string, basePath: string): string | null {
@@ -107,13 +120,16 @@ async function routeEnvelope(
     return responseBody(200, { ok: true, service: "cogniweave" });
   }
 
-  const env = (service as unknown as { engine?: { config?: { environment?: string } } }).engine?.config?.environment;
-  const requireAuth = options?.requireAuth ?? (env !== "local");
+  const env = (service as unknown as { engine?: { config?: { environment?: string } } }).engine
+    ?.config?.environment;
+  const requireAuth = options?.requireAuth ?? env !== "local";
 
   let principal: RestPrincipal | undefined;
   if (requireAuth) {
     const authHeader = envelope.headers.authorization;
-    const token = authHeader?.startsWith("Bearer ") ? authHeader.slice("Bearer ".length).trim() : "";
+    const token = authHeader?.startsWith("Bearer ")
+      ? authHeader.slice("Bearer ".length).trim()
+      : "";
     if (!token || !options?.validateToken) {
       metrics.unauthorizedTotal += 1;
       return responseBody(401, { error: "unauthorized" });
@@ -134,7 +150,9 @@ async function routeEnvelope(
   const context: RestContext = {
     headers: {
       ...envelope.headers,
-      ...(principal ? { "x-cogniweave-tenant-id": principal.tenantId, "x-cogniweave-user-id": principal.userId } : {}),
+      ...(principal
+        ? { "x-cogniweave-tenant-id": principal.tenantId, "x-cogniweave-user-id": principal.userId }
+        : {}),
     },
     ...(principal ? { principal } : {}),
   };
@@ -149,7 +167,9 @@ async function routeEnvelope(
 
   // CW-08-01: Mandatory unified resource/workspace authorization.
   // Never allows missing workspaceId, never compares workspaceId === tenantId, and never lets tenant_admin bypass.
-  const authorizeRequestResource = async (workspaceId?: string): Promise<RestResponse<unknown> | null> => {
+  const authorizeRequestResource = async (
+    workspaceId?: string,
+  ): Promise<RestResponse<unknown> | null> => {
     if (!requireAuth) return null;
     if (!principal) {
       return responseBody(401, { error: "unauthorized" });
@@ -192,7 +212,10 @@ async function routeEnvelope(
         return { found: true, workspaceId: s.taskFrame?.scope.workspaceId };
       }
       const j = await service.getWriteJournal(id);
-      return { found: true, workspaceId: j.objectIds ? envelope.headers["x-cogniweave-workspace-id"] : undefined };
+      return {
+        found: true,
+        workspaceId: j.objectIds ? envelope.headers["x-cogniweave-workspace-id"] : undefined,
+      };
     } catch {
       return { found: false };
     }
@@ -267,7 +290,10 @@ async function routeEnvelope(
         metrics.unauthorizedTotal += 1;
         return responseBody(403, { error: "resource_management_forbidden" });
       }
-      return responseBody(200, await options.resourceAdapter.revokeAccess(revokeMatch[1], principal));
+      return responseBody(
+        200,
+        await options.resourceAdapter.revokeAccess(revokeMatch[1], principal),
+      );
     }
   }
 
@@ -307,7 +333,10 @@ async function routeEnvelope(
   const reasoningSessionTraceMatch = pathname.match(/^\/v1\/reasoning-sessions\/([^/]+)\/trace$/);
   if (method === "GET" && reasoningSessionTraceMatch) {
     if (requireAuth) {
-      const resolved = await resolveScopeWorkspaceForResource("session", reasoningSessionTraceMatch[1]);
+      const resolved = await resolveScopeWorkspaceForResource(
+        "session",
+        reasoningSessionTraceMatch[1],
+      );
       if (!resolved.found) return responseBody(404, { error: "not_found" });
       const denied = await authorizeRequestResource(resolved.workspaceId);
       if (denied) return denied;
