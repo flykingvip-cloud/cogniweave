@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import type { AdapterBundle } from "./adapters/factory.js";
@@ -518,9 +519,38 @@ export function buildCogniWeaveEngineConfig(options: CogniWeaveCliOptions): Engi
 
 export function buildCogniWeaveHttpServerOptions(
   options: CogniWeaveCliOptions,
+  env: NodeJS.ProcessEnv = process.env,
 ): CogniWeaveHttpServerOptions {
+  const serviceToken = env.COGNIWEAVE_SERVICE_TOKEN?.trim();
+  const tenantId = env.COGNIWEAVE_TENANT_ID?.trim() || "__local__";
+  const userId = env.COGNIWEAVE_SERVICE_USER_ID?.trim() || "openbot-gateway";
+  const allowedWorkspaces = (env.COGNIWEAVE_ALLOWED_WORKSPACES?.trim() || "*")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+
+  if (!serviceToken) {
+    return {
+      basePath: options.basePath,
+    };
+  }
+
+  const expectedBuf = Buffer.from(serviceToken, "utf8");
   return {
     basePath: options.basePath,
+    requireAuth: true,
+    validateToken: async (token: string) => {
+      const actualBuf = Buffer.from(token, "utf8");
+      if (actualBuf.length !== expectedBuf.length || !timingSafeEqual(actualBuf, expectedBuf)) {
+        return null;
+      }
+      return {
+        tenantId,
+        userId,
+        roles: ["tenant_admin"],
+        allowedWorkspaceIds: allowedWorkspaces,
+      };
+    },
   };
 }
 

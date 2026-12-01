@@ -187,7 +187,10 @@ async function routeEnvelope(
       }
       return null;
     }
-    if (principal.allowedWorkspaceIds?.includes(targetWs)) {
+    if (
+      principal.allowedWorkspaceIds?.includes(targetWs) ||
+      principal.allowedWorkspaceIds?.includes("*")
+    ) {
       return null;
     }
     metrics.unauthorizedTotal += 1;
